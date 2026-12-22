@@ -1,0 +1,118 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000000;
+  color: #e6ebf5;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+#webgl-canvas {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+.fps-badge {
+  position: fixed;
+  top: 12px;
+  left: 14px;
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 11px;
+  color: rgba(185, 210, 255, 0.82);
+  background: rgba(5, 8, 16, 0.72);
+  border: 1px solid rgba(130, 165, 235, 0.22);
+  padding: 4px 9px;
+  border-radius: 6px;
+  z-index: 25;
+  pointer-events: none;
+}
+
+.hud {
+  position: fixed;
+  bottom: 16px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: fit-content;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(6, 9, 18, 0.72);
+  border: 1px solid rgba(140, 165, 220, 0.22);
+  backdrop-filter: blur(10px);
+  z-index: 20;
+}
+
+.pill-btn {
+  appearance: none;
+  border: 1px solid rgba(160, 185, 235, 0.22);
+  background: rgba(20, 28, 52, 0.75);
+  color: #dce4f7;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pill-btn:hover {
+  background: rgba(42, 56, 96, 0.85);
+}
+
+.pill-btn.primary {
+  background: rgba(120, 165, 255, 0.22);
+  border-color: rgba(155, 195, 255, 0.48);
+  color: #e6f0ff;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.audio-hint {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 25;
+  border: 1px solid rgba(155, 195, 255, 0.45);
+  background: rgba(12, 18, 36, 0.85);
+  color: #e6f0ff;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  animation: pulseHint 2s ease-in-out infinite;
+}
+
+@keyframes pulseHint {
+  0%, 100% { opacity: 0.78; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.03); }
+}
+
+.show-hud {
+  position: fixed;
+  bottom: 14px;
+  right: 16px;
+  z-index: 25;
+  border: 1px solid rgba(145, 170, 225, 0.25);
+  background: rgba(6, 9, 18, 0.72);
+  color: #cfd9f0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+}

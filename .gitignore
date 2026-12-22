@@ -1,0 +1,14 @@
+# Exclude reference media & unused prototype files
+*.mp4
+__pycache__/
+reference.png
+bouquet.py
+bouquet.txt
+flowers.py
+flowers.js
+engine.js
+ascii_renderer.js
+lily_engine.js
+lily_geometry.js
+mesh_flowers.js
+webgl_engine.js

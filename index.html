@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moonlit 3D Lily Bouquet — WebGL2 ASCII</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.0/build/index.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="webgl-canvas"></canvas>
+  <audio id="bg-music" src="Sia%20-%20Snowman%20(Instrumental%20Audio).mp3" autoplay loop preload="auto"></audio>
+
+  <div id="fps-badge" class="fps-badge">FPS: -- | 304 cols | ASCII</div>
+  <button id="audio-hint" class="audio-hint hidden">🎵 Tap anywhere to start music</button>
+
+  <div id="hud" class="hud">
+    <button id="btn-replay" class="pill-btn primary">✨ Replay Growth</button>
+    <button id="btn-ascii" class="pill-btn primary" title="Toggle ASCII / Raw 3D (Press A)">🔤 ASCII: ON (A)</button>
+    <button id="btn-music" class="pill-btn primary" title="Toggle Music (Press M)">🎵 Music: ON</button>
+    <button id="btn-fullscreen" class="pill-btn" title="Toggle Fullscreen (Press F)">⛶ Fullscreen</button>
+    <button id="btn-pause" class="pill-btn">⏸ Pause</button>
+    <button id="btn-hide-hud" class="pill-btn" title="Hide controls (H)">👁</button>
+  </div>
+
+  <button id="show-hud-btn" class="show-hud hidden" title="Show controls (H)">⚙ Controls</button>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
