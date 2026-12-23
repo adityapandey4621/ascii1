@@ -1,12 +1,6 @@
-// Step 2: Full 3D Lily Bouquet + BVH Ray-Traced Shadows + Visible Light Shafts + 300+ Col ASCII
+// High-FPS Three.js WebGL2 Lily Bouquet + GPU Shadow Map + Light Shafts + 520+ Col ASCII
 
 import * as THREE from "three";
-import {
-  MeshBVH,
-  MeshBVHUniformStruct,
-  shaderStructs,
-  shaderIntersectFunction,
-} from "three-mesh-bvh";
 import {
   BOUQUET_LILIES,
   HERO_PALETTES,
@@ -16,8 +10,6 @@ import {
 } from "./hero_lily.js";
 
 const RAMP = " .,:;i1tfLCG08@#";
-const EDGE_GLYPHS = "/\\|_";
-const ALL_GLYPHS = RAMP + EDGE_GLYPHS;
 
 const BOUQUET_VS = /* glsl */ `
 attribute vec3 aColor;
@@ -31,19 +23,21 @@ uniform float uGrowthTime;
 uniform float uWind;
 uniform float uMouseWind;
 uniform vec2 uPointer;
+uniform mat4 uLightVP;
+uniform float uIsShadowPass;
 uniform float uIsPetalParticle;
 uniform vec3 uParticleTint;
 
 varying vec3 vWorldPos;
 varying vec3 vRestPos;
 varying vec3 vNormal;
-varying vec3 vRestNormal;
 varying vec3 vColor;
 varying vec3 vSpeckle;
 varying vec2 vUv;
 varying float vPartType;
 varying float vClip;
 varying float vPetalU;
+varying vec4 vLightSpace;
 
 float easeOutCubic(float t) {
   float f = 1.0 - clamp(t, 0.0, 1.0);
@@ -84,6 +78,7 @@ void main() {
   vColor = (uIsPetalParticle > 0.5) ? uParticleTint : aColor;
   vSpeckle = aSpeckleColor;
   vClip = 1.0;
+  vPetalU = aBloomInfo.w;
 
   vec3 pos = position;
   vec3 norm = normal;
@@ -92,22 +87,18 @@ void main() {
     float gt = uGrowthTime;
 
     if (aPartType < 0.5) {
-      // Stems grow up from bottom (0.0s .. 1.8s)
       float stemGrow = easeOutCubic(gt / 1.8);
       float maxY = mix(-1.55, 1.95, stemGrow);
       if (pos.y > maxY) vClip = -1.0;
     } else if (aPartType < 1.5) {
-      // Leaves unfurl (1.1s .. 2.7s)
       float leafGrow = easeOutCubic((gt - 1.1 - aBloomInfo.x) / 1.3);
       if (leafGrow <= 0.01) vClip = -1.0;
       pos = mix(aAnchor, pos, leafGrow);
     } else if (aPartType < 2.5) {
-      // Ribbon bow ties in (2.1s .. 3.3s)
       float bowGrow = easeOutCubic((gt - 2.1) / 1.2);
       if (bowGrow <= 0.01) vClip = -1.0;
       pos = mix(aAnchor, pos, bowGrow);
     } else {
-      // Lily buds form (2.4s .. 3.3s), then open petal by petal (2.9s .. 6.0s)
       float flowerDelay = aBloomInfo.x;
       float petalIdx = aBloomInfo.y;
       float maxOpen = aBloomInfo.z;
@@ -129,16 +120,13 @@ void main() {
   }
 
   vRestPos = pos;
-  vRestNormal = normalize((modelMatrix * vec4(norm, 0.0)).xyz);
-
   vec4 wp = modelMatrix * vec4(pos, 1.0);
   if (uIsPetalParticle < 0.5) {
     wp.xyz += calcWind(wp.xyz, uTime, uWind, uMouseWind, aPartType, aBloomInfo.w, aBloomInfo.x);
-    // Localized gentle cursor interaction: blooms near pointer lean softly away
     vec2 ptrWorld = vec2(uPointer.x * 1.8, uPointer.y * 1.4 + 0.3);
     vec2 delta = wp.xy - ptrWorld;
     float d = length(delta);
-    float push = exp(-d * d * 1.4) * 0.10 * max(0.0, wp.y - (${WAIST_Y.toFixed(2)}));
+    float push = exp(-d * d * 1.4) * 0.08 * max(0.0, wp.y - (${WAIST_Y.toFixed(2)}));
     if (d > 0.001) {
       wp.xy += (delta / d) * push;
       wp.z += push * 0.4;
@@ -147,42 +135,63 @@ void main() {
 
   vWorldPos = wp.xyz;
   vNormal = normalize((modelMatrix * vec4(norm, 0.0)).xyz);
-  vPetalU = aBloomInfo.w;
-  gl_Position = projectionMatrix * viewMatrix * wp;
+  vLightSpace = uLightVP * wp;
+
+  if (uIsShadowPass > 0.5) {
+    gl_Position = vLightSpace;
+  } else {
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+}
+`;
+
+const SHADOW_FS = /* glsl */ `
+precision highp float;
+varying float vClip;
+void main() {
+  if (vClip < 0.0) discard;
 }
 `;
 
 const BOUQUET_FS = /* glsl */ `
 precision highp float;
-precision highp int;
-precision highp sampler2D;
-precision highp usampler2D;
 
-${shaderStructs}
-${shaderIntersectFunction}
-
-uniform BVH bvh;
+uniform sampler2D uShadowMap;
 uniform vec3 uMoonPos;
 uniform vec3 uKeyLightPos;
 uniform vec3 uWarmFillPos;
-uniform int uShadowSamples;
 uniform float uIsPetalParticle;
 
 varying vec3 vWorldPos;
 varying vec3 vRestPos;
 varying vec3 vNormal;
-varying vec3 vRestNormal;
 varying vec3 vColor;
 varying vec3 vSpeckle;
 varying vec2 vUv;
 varying float vPartType;
 varying float vClip;
 varying float vPetalU;
+varying vec4 vLightSpace;
 
 float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}
+
+// Fast 4-tap PCF shadow map lookup (wind-synced!)
+float calcShadow(vec4 ls, vec3 N, vec3 L) {
+  vec3 proj = ls.xyz / ls.w;
+  proj = proj * 0.5 + 0.5;
+  if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 0.0;
+  float bias = max(0.004 * (1.0 - dot(N, L)), 0.0012);
+  vec2 texel = 1.0 / vec2(512.0, 512.0);
+  float s = 0.0;
+  s += (proj.z - bias > texture2D(uShadowMap, proj.xy + vec2(-texel.x, -texel.y)).r) ? 1.0 : 0.0;
+  s += (proj.z - bias > texture2D(uShadowMap, proj.xy + vec2( texel.x, -texel.y)).r) ? 1.0 : 0.0;
+  s += (proj.z - bias > texture2D(uShadowMap, proj.xy + vec2(-texel.x,  texel.y)).r) ? 1.0 : 0.0;
+  s += (proj.z - bias > texture2D(uShadowMap, proj.xy + vec2( texel.x,  texel.y)).r) ? 1.0 : 0.0;
+  return s * 0.25;
 }
 
 void main() {
@@ -197,7 +206,6 @@ void main() {
 
   vec3 albedo = vColor;
 
-  // Woven satin fabric micro-texture on ribbon bow
   if (vPartType > 1.5 && vPartType < 2.5) {
     float weave = sin(vUv.x * 95.0) * 0.035 + sin(vUv.y * 70.0) * 0.025;
     N = normalize(N + vec3(weave, weave * 0.5, 0.0));
@@ -207,7 +215,6 @@ void main() {
   if (vPartType > 2.5 && vPartType < 3.5 && uIsPetalParticle < 0.5) {
     float rib = exp(-vUv.y * vUv.y * 18.0);
     float veins = sin(vUv.y * 28.0 + vUv.x * 3.0) * 0.5 + 0.5;
-    // Perturb petal normal slightly along veins & centre rib for realistic 3D sheen
     N = normalize(N + vec3(cos(vUv.y * 28.0) * 0.08, rib * 0.14, 0.0));
     albedo = mix(albedo, albedo * (0.92 + 0.14 * veins), 0.40);
     albedo = mix(albedo, albedo * 1.16, rib * 0.34);
@@ -225,36 +232,7 @@ void main() {
     }
   }
 
-  // BVH Ray-Traced Soft Shadows (moving with wind)
-  float shadowAcc = 0.0;
-  if (uIsPetalParticle < 0.5 && uShadowSamples > 0) {
-    vec3 windShift = vWorldPos - vRestPos;
-    vec3 rayOrigin = vRestPos + vRestNormal * 0.022;
-    vec3 toLight = normalize(uKeyLightPos - vWorldPos - windShift * 0.55);
-    vec3 up = abs(toLight.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 t1 = normalize(cross(up, toLight));
-    vec3 t2 = cross(toLight, t1);
-
-    for (int s = 0; s < 4; s++) {
-      if (s >= uShadowSamples) break;
-      float r1 = hash12(gl_FragCoord.xy + float(s) * 19.3) - 0.5;
-      float r2 = hash12(gl_FragCoord.yx + float(s) * 31.7) - 0.5;
-      vec3 rDir = normalize(toLight + (t1 * r1 + t2 * r2) * 0.11);
-
-      uvec4 faceIndices = uvec4(0u);
-      vec3 faceNormal = vec3(0.0);
-      vec3 barycoord = vec3(0.0);
-      float side = 1.0;
-      float hitDist = 0.0;
-
-      if (bvhIntersectFirstHit(bvh, rayOrigin, rDir, faceIndices, faceNormal, barycoord, side, hitDist)) {
-        if (hitDist > 0.02 && hitDist < 6.0) {
-          shadowAcc += 1.0;
-        }
-      }
-    }
-    shadowAcc /= float(uShadowSamples);
-  }
+  float shadowAcc = (uIsPetalParticle < 0.5) ? calcShadow(vLightSpace, N, Lkey) : 0.0;
 
   vec3 warmFillCol = vec3(1.0, 0.91, 0.78);
   vec3 keyCol = vec3(0.96, 0.98, 1.0);
@@ -272,7 +250,6 @@ void main() {
   float specStr = (vPartType > 1.5 && vPartType < 2.5) ? 0.95 : 0.22;
   float spec = pow(max(dot(N, H), 0.0), specPow) * specStr;
 
-  // Deep 3D throat Ambient Occlusion on lily petals for true volumetric depth
   float throatAO = (vPartType > 2.5 && vPartType < 3.5 && uIsPetalParticle < 0.5)
     ? (0.30 + 0.70 * smoothstep(0.0, 0.42, vPetalU))
     : 1.0;
@@ -310,7 +287,6 @@ float hash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
 
-// Realistic shooting star with bright meteoroid head + tapered ionized plasma wake
 vec3 meteorStreak(vec2 p, vec2 start, vec2 dir, float prog, float len, float t) {
   if (prog <= 0.0 || prog >= 1.0) return vec3(0.0);
   vec2 head = start + dir * prog;
@@ -321,7 +297,6 @@ vec3 meteorStreak(vec2 p, vec2 start, vec2 dir, float prog, float len, float t) 
   float d = length(pa - ba * h);
   float fade = pow(sin(prog * 3.14159265), 0.75);
 
-  // Tapered wake: sharper & brighter near the head, fading & thinning toward tail
   float wakeWidth = mix(360.0, 140.0, h);
   float trail = exp(-d * wakeWidth) * pow(h, 2.6);
   float headGlow = exp(-length(p - head) * 110.0) * 1.4;
@@ -349,7 +324,6 @@ void main() {
     col += vec3(0.45, 0.62, 0.95) * halo * fadeIn;
   }
 
-  // Rich twinkling starfield with 4-point sparkles
   vec2 grid = vUv * vec2(95.0 * uAspect, 95.0);
   vec2 id = floor(grid);
   vec2 f = fract(grid) - 0.5;
@@ -363,7 +337,6 @@ void main() {
     col += starTint * star * 1.15;
   }
 
-  // Periodic Meteor Shower (burst of 3 realistic shooting stars every ~7 seconds)
   vec2 ap = vec2(vUv.x * uAspect, vUv.y);
   float cycle = 7.0;
   float cIdx = floor(uTime / cycle);
@@ -401,7 +374,6 @@ uniform vec2 uCellSize;
 uniform float uTotalGlyphs;
 uniform float uAsciiOn;
 uniform vec2 uMoonScreen;
-uniform int uShaftSamples;
 uniform float uGrowthTime;
 
 vec3 acesToneMap(vec3 x) {
@@ -410,33 +382,30 @@ vec3 acesToneMap(vec3 x) {
 }
 
 vec3 gradeColor(vec3 lin) {
-  // ACES tone mapping first, then vivid post-ACES saturation boost so colors never look dull
   vec3 mapped = acesToneMap(max(lin * 1.14, vec3(0.0)));
   float luma = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
   vec3 vivid = clamp(mix(vec3(luma), mapped, 1.38), 0.0, 1.0);
   return pow(vivid, vec3(1.0 / 2.2));
 }
 
-// Ray-marched volumetric moonlight shafts with smooth quadratic falloff (no circular ring)
+// Fast 4-step volumetric moonlight shafts localized near the moon
 vec3 calcLightShafts(vec2 uv) {
-  if (uShaftSamples <= 0) return vec3(0.0);
   float distToMoon = length(uv - uMoonScreen);
-  float f = 1.0 - smoothstep(0.10, 0.48, distToMoon);
+  float f = 1.0 - smoothstep(0.10, 0.44, distToMoon);
   float radialFade = f * f;
-  if (radialFade <= 0.001) return vec3(0.0);
+  if (radialFade <= 0.002) return vec3(0.0);
 
-  vec2 delta = (uv - uMoonScreen) / float(uShaftSamples) * 0.85;
+  vec2 delta = (uv - uMoonScreen) * 0.20;
   vec2 p = uv;
   float decay = 1.0;
   vec3 acc = vec3(0.0);
-  for (int i = 0; i < 18; i++) {
-    if (i >= uShaftSamples) break;
+  for (int i = 0; i < 4; i++) {
     p -= delta;
     vec4 s = texture2D(uScene, clamp(p, 0.0, 1.0));
     float skyMask = 1.0 - s.a;
     float bright = smoothstep(0.45, 0.95, dot(s.rgb, vec3(0.299, 0.587, 0.114))) * skyMask;
-    acc += vec3(0.55, 0.74, 1.0) * bright * decay * 0.042;
-    decay *= 0.88;
+    acc += vec3(0.55, 0.74, 1.0) * bright * decay * 0.075;
+    decay *= 0.82;
   }
   return acc * radialFade * clamp(uGrowthTime / 2.0, 0.0, 1.0);
 }
@@ -452,7 +421,7 @@ void main() {
       texture2D(uScene, vUv + vec2(0.0, tx.y)).rgb +
       texture2D(uScene, vUv - vec2(0.0, tx.y)).rgb
     ) * 0.25;
-    vec3 bloom = max(b - vec3(0.82), vec3(0.0)) * 0.35;
+    vec3 bloom = max(b - vec3(0.84), vec3(0.0)) * 0.30;
     gl_FragColor = vec4(gradeColor(raw + bloom + shafts), 1.0);
     return;
   }
@@ -462,7 +431,6 @@ void main() {
   vec2 cellUv = fract(pixel / uCellSize);
   vec2 sampleUv = (cellIdx + 0.5) * uCellSize / uResolution;
 
-  // Shared 5-tap sub-cell AA + bloom/edge sampling for 120+ FPS
   vec2 tx = uCellSize / uResolution;
   vec4 c0 = texture2D(uScene, sampleUv);
   vec4 nL = texture2D(uScene, sampleUv - vec2(tx.x * 0.45, 0.0));
@@ -478,7 +446,6 @@ void main() {
   vec3 col = gradeColor(centerTex.rgb + bloom + shafts);
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
 
-  // Pure pitch-black sky background while preserving twinkling stars & meteors
   if (centerTex.a < 0.5 && lum < 0.085) {
     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
     return;
@@ -488,12 +455,10 @@ void main() {
     return;
   }
 
-  // Smooth brightness glyph across 16-level ramp (indices 0..15)
   float gIdx = clamp(floor(lum * 15.0 + 0.5), 1.0, 15.0);
   vec2 atlasUv = vec2((gIdx + cellUv.x) / uTotalGlyphs, 1.0 - cellUv.y);
   float alpha = texture2D(uAtlas, atlasUv).r;
 
-  // Subtle dark outline only at strong petal-overlap edges
   float lL = dot(gradeColor(nL.rgb), vec3(0.299, 0.587, 0.114));
   float lR = dot(gradeColor(nR.rgb), vec3(0.299, 0.587, 0.114));
   float lU = dot(gradeColor(nU.rgb), vec3(0.299, 0.587, 0.114));
@@ -501,7 +466,6 @@ void main() {
   float edgeMag = length(vec2(lR - lL, lU - lD));
   float outline = (edgeMag > 0.36 && centerTex.a > 0.5) ? 0.80 : 1.0;
 
-  // Silky photorealistic ASCII texture: 84% cell bg + 118% vivid glyph fg on bouquet
   float bgFactor = (centerTex.a > 0.5) ? 0.84 : 0.0;
   vec3 cellBg = col * bgFactor * outline;
   vec3 cellFg = min(col * 1.18, vec3(1.0)) * outline;
@@ -525,7 +489,7 @@ export class BouquetAsciiEngine {
 
     this.time = 0;
     this.growthTime = 0;
-    this.windStrength = 0.28; // Extremely subtle, natural gentle breeze
+    this.windStrength = 0.28;
     this.mouseWind = 0;
     this.targetMouseWind = 0;
     this.pointer = new THREE.Vector2(0, 0);
@@ -533,10 +497,7 @@ export class BouquetAsciiEngine {
     this.asciiOn = true;
     this.paused = false;
 
-    // Ultra-fast 1-ray BVH + 0.45x offscreen target for 120+ FPS
-    this.shadowSamples = 1;
-    this.shaftSamples = 6;
-    this.renderScale = 0.45;
+    this.renderScale = 0.50;
     this.fpsAccum = 0;
     this.fpsFrames = 0;
     this.fpsTimer = 0;
@@ -545,10 +506,19 @@ export class BouquetAsciiEngine {
     this.camera.position.set(0, 0.28, 5.65);
     this.camera.lookAt(0, 0.28, 0);
 
-    // Moon centered directly behind upper bouquet for clean symmetry
     this.moonWorldPos = new THREE.Vector3(0.0, 1.95, -4.5);
     this.keyLightPos = new THREE.Vector3(-2.6, 4.0, 5.2);
     this.warmFillPos = new THREE.Vector3(2.8, 1.5, 4.4);
+
+    // Light camera for 512x512 wind-synced GPU shadow map
+    this.lightCam = new THREE.OrthographicCamera(-2.3, 2.3, 2.3, -2.3, 0.5, 14.0);
+    this.lightCam.position.copy(this.keyLightPos);
+    this.lightCam.lookAt(0, 0.3, 0);
+    this.lightCam.updateMatrixWorld();
+    this.lightVP = new THREE.Matrix4().multiplyMatrices(
+      this.lightCam.projectionMatrix,
+      this.lightCam.matrixWorldInverse
+    );
 
     this.initScenes();
     this.resize();
@@ -557,7 +527,7 @@ export class BouquetAsciiEngine {
   buildGlyphAtlas() {
     const gw = 24, gh = 36;
     const c = document.createElement("canvas");
-    c.width = gw * ALL_GLYPHS.length;
+    c.width = gw * RAMP.length;
     c.height = gh;
     const ctx = c.getContext("2d");
     ctx.fillStyle = "#000";
@@ -566,8 +536,8 @@ export class BouquetAsciiEngine {
     ctx.font = `bold ${gh - 4}px "Cascadia Code", "JetBrains Mono", Consolas, monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    for (let i = 0; i < ALL_GLYPHS.length; i++) {
-      ctx.fillText(ALL_GLYPHS[i], i * gw + gw * 0.5, gh * 0.52);
+    for (let i = 0; i < RAMP.length; i++) {
+      ctx.fillText(RAMP[i], i * gw + gw * 0.5, gh * 0.52);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.minFilter = THREE.LinearFilter;
@@ -578,17 +548,23 @@ export class BouquetAsciiEngine {
   initScenes() {
     this.scene = new THREE.Scene();
 
-    const geom = buildBouquetGeometry();
-    const bvh = new MeshBVH(geom);
-    const bvhUniform = new MeshBVHUniformStruct();
-    bvhUniform.updateFrom(bvh);
+    // 512x512 GPU Shadow Map target
+    this.shadowDepthTex = new THREE.DepthTexture(512, 512);
+    this.shadowDepthTex.type = THREE.UnsignedIntType;
+    this.shadowTarget = new THREE.WebGLRenderTarget(512, 512, {
+      depthTexture: this.shadowDepthTex,
+      depthBuffer: true,
+    });
 
+    const geom = buildBouquetGeometry();
     this.bouquetMat = new THREE.ShaderMaterial({
       vertexShader: BOUQUET_VS,
       fragmentShader: BOUQUET_FS,
       side: THREE.DoubleSide,
       uniforms: {
-        bvh: { value: bvhUniform },
+        uShadowMap: { value: this.shadowDepthTex },
+        uLightVP: { value: this.lightVP },
+        uIsShadowPass: { value: 0 },
         uMoonPos: { value: this.moonWorldPos },
         uKeyLightPos: { value: this.keyLightPos },
         uWarmFillPos: { value: this.warmFillPos },
@@ -597,14 +573,22 @@ export class BouquetAsciiEngine {
         uWind: { value: this.windStrength },
         uMouseWind: { value: 0 },
         uPointer: { value: new THREE.Vector2(0, 0) },
-        uShadowSamples: { value: this.shadowSamples },
         uIsPetalParticle: { value: 0 },
         uParticleTint: { value: new THREE.Vector3(1, 1, 1) },
       },
     });
-    this.scene.add(new THREE.Mesh(geom, this.bouquetMat));
+    this.bouquetMesh = new THREE.Mesh(geom, this.bouquetMat);
+    this.scene.add(this.bouquetMesh);
 
-    // Occasional gentle falling petals (10) + delicate floating golden pollen motes (18)
+    // Shadow depth-only material sharing BOUQUET_VS
+    this.shadowMat = new THREE.ShaderMaterial({
+      vertexShader: BOUQUET_VS,
+      fragmentShader: SHADOW_FS,
+      side: THREE.DoubleSide,
+      uniforms: this.bouquetMat.uniforms,
+    });
+
+    // 10 falling petals + 18 floating golden pollen motes (shared material uniforms)
     const petalGeom = buildSinglePetalGeometry();
     const pollenGeom = new THREE.SphereGeometry(0.014, 5, 5);
     const paletteList = Object.values(HERO_PALETTES);
@@ -632,7 +616,7 @@ export class BouquetAsciiEngine {
     for (let i = 0; i < 18; i++) {
       const mat = this.bouquetMat.clone();
       mat.uniforms.uIsPetalParticle.value = 1;
-      mat.uniforms.uParticleTint.value.set(1.0, 0.78, 0.24); // Warm golden pollen
+      mat.uniforms.uParticleTint.value.set(1.0, 0.78, 0.24);
       const mesh = new THREE.Mesh(pollenGeom, mat);
       const slot = BOUQUET_LILIES[i % BOUQUET_LILIES.length];
       this.scene.add(mesh);
@@ -643,7 +627,7 @@ export class BouquetAsciiEngine {
         x: slot[0] + (Math.random() - 0.5) * 0.9,
         y: slot[1] + (Math.random() - 0.5) * 0.7,
         z: slot[2] + 0.35,
-        vy: 0.04 + Math.random() * 0.06, // Floats gently upward/outward
+        vy: 0.04 + Math.random() * 0.06,
         phase: Math.random() * Math.PI * 2,
         spin: 0.6 + Math.random() * 0.8,
       });
@@ -659,13 +643,13 @@ export class BouquetAsciiEngine {
       uniforms: {
         uTime: { value: 0 },
         uAspect: { value: 1 },
-        uMoonScreen: { value: new THREE.Vector2(0.32, 0.78) },
+        uMoonScreen: { value: new THREE.Vector2(0.5, 0.72) },
         uGrowthTime: { value: 0 },
       },
     });
     this.skyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.skyMat));
 
-    this.sceneTarget = new THREE.WebGLRenderTarget(1280, 720, {
+    this.sceneTarget = new THREE.WebGLRenderTarget(960, 540, {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -682,11 +666,10 @@ export class BouquetAsciiEngine {
         uScene: { value: this.sceneTarget.texture },
         uAtlas: { value: this.buildGlyphAtlas() },
         uResolution: { value: new THREE.Vector2(1280, 720) },
-        uCellSize: { value: new THREE.Vector2(4, 7) },
-        uTotalGlyphs: { value: ALL_GLYPHS.length },
+        uCellSize: { value: new THREE.Vector2(3, 5) },
+        uTotalGlyphs: { value: RAMP.length },
         uAsciiOn: { value: 1.0 },
-        uMoonScreen: { value: new THREE.Vector2(0.32, 0.78) },
-        uShaftSamples: { value: this.shaftSamples },
+        uMoonScreen: { value: new THREE.Vector2(0.5, 0.72) },
         uGrowthTime: { value: 0 },
       },
     });
@@ -709,7 +692,8 @@ export class BouquetAsciiEngine {
   }
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Cap DPR at 1.5 to keep post-process fragment count fast for 90-144+ FPS
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
 
@@ -719,13 +703,11 @@ export class BouquetAsciiEngine {
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
 
-    // 520+ ASCII columns for ultra-fine, stunningly realistic detail
     const cols = Math.max(520, Math.floor(w / (2.3 * dpr)));
     const cellW = w / cols;
     const cellH = cellW * 1.85;
     this.postMat.uniforms.uCellSize.value.set(cellW, cellH);
     this.postMat.uniforms.uResolution.value.set(w, h);
-    // Render 3D scene at ~0.55x resolution (still >4x denser than ASCII grid, ~3.3x faster!)
     this.sceneTarget.setSize(
       Math.max(480, Math.floor(w * this.renderScale)),
       Math.max(270, Math.floor(h * this.renderScale))
@@ -741,18 +723,9 @@ export class BouquetAsciiEngine {
       const fps = Math.round(1 / Math.max(0.001, avgDt));
       const ms = (avgDt * 1000).toFixed(1);
 
-      // Keep frame time ultra-low for 120Hz+ displays
-      if (fps < 100 && this.shadowSamples > 1) {
-        this.shadowSamples = 1;
-        this.shaftSamples = 8;
-      } else if (fps >= 135 && this.shadowSamples < 2) {
-        this.shadowSamples = 2;
-        this.shaftSamples = 12;
-      }
-
       if (this.onStats) {
         const cols = Math.round(this.postMat.uniforms.uResolution.value.x / this.postMat.uniforms.uCellSize.value.x);
-        this.onStats({ fps, ms, cols, asciiOn: this.asciiOn, shadowSamples: this.shadowSamples });
+        this.onStats({ fps, ms, cols, asciiOn: this.asciiOn, shadowSamples: "PCF" });
       }
       this.fpsAccum = 0;
       this.fpsFrames = 0;
@@ -764,13 +737,11 @@ export class BouquetAsciiEngine {
     this.updateStats(dt);
     if (!this.paused) {
       this.time += dt;
-      // Graceful ~12-second botanical growth sequence (0.5x speed)
       this.growthTime += dt * 0.50;
       this.mouseWind += (this.targetMouseWind - this.mouseWind) * Math.min(1, dt * 4.0);
       this.targetMouseWind *= Math.pow(0.20, dt);
       this.pointer.lerp(this.targetPointer, Math.min(1, dt * 5.0));
 
-      // Restrained, stable camera parallax following pointer without shaking/bouncing
       this.camera.position.x = this.pointer.x * 0.24;
       this.camera.position.y = 0.26 + this.pointer.y * 0.12;
       this.camera.lookAt(0, 0.26, 0);
@@ -790,10 +761,8 @@ export class BouquetAsciiEngine {
     this.bouquetMat.uniforms.uWind.value = this.windStrength;
     this.bouquetMat.uniforms.uMouseWind.value = this.mouseWind;
     this.bouquetMat.uniforms.uPointer.value.copy(this.pointer);
-    this.bouquetMat.uniforms.uShadowSamples.value = this.shadowSamples;
 
     this.postMat.uniforms.uMoonScreen.value.set(mx, my);
-    this.postMat.uniforms.uShaftSamples.value = this.shaftSamples;
     this.postMat.uniforms.uGrowthTime.value = this.growthTime;
 
     const showPetals = this.growthTime > 3.5;
@@ -821,6 +790,17 @@ export class BouquetAsciiEngine {
       p.mat.uniforms.uGrowthTime.value = this.growthTime;
     }
 
+    // Pass 1: Fast 512x512 Wind-Synced Shadow Map
+    this.bouquetMat.uniforms.uIsShadowPass.value = 1;
+    this.scene.overrideMaterial = this.shadowMat;
+    this.renderer.setRenderTarget(this.shadowTarget);
+    this.renderer.autoClear = true;
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.lightCam);
+    this.scene.overrideMaterial = null;
+    this.bouquetMat.uniforms.uIsShadowPass.value = 0;
+
+    // Pass 2: Main 3D Scene + Sky
     this.renderer.setRenderTarget(this.sceneTarget);
     this.renderer.autoClear = false;
     this.renderer.clear();
@@ -828,6 +808,7 @@ export class BouquetAsciiEngine {
     this.renderer.clearDepth();
     this.renderer.render(this.scene, this.camera);
 
+    // Pass 3: 520+ Col ASCII + Light Shafts
     this.renderer.setRenderTarget(null);
     this.renderer.clear();
     this.renderer.render(this.postScene, this.postCam);

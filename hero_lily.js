@@ -406,7 +406,7 @@ export function buildBouquetGeometry() {
       const maxW = (isInner ? 0.27 : 0.21) * scale * widVar;
       const layerOffset = isInner ? 0.030 * scale : 0.0;
 
-      ma.addThickPetal(18, 10, (u, v) => {
+      ma.addThickPetal(14, 8, (u, v) => {
         // Elongated pointed tepal silhouette (wide open star-shaped trumpet)
         const w = Math.sin(Math.pow(u, 0.62) * Math.PI) * (1 - 0.18 * u * u) * maxW;
         const recurve = Math.max(0, u - 0.56) / 0.44;
